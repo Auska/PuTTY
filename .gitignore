@@ -71,6 +71,7 @@ cmake_install.cmake
 /*.hlp
 /.bmake
 /build
+/build-osc52
 /build.log
 /build.out
 /empty.h

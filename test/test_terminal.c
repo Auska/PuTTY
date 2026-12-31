@@ -33,6 +33,8 @@ typedef struct Mock {
     struct unicode_data ucsdata[1];
     strbuf *title;
 
+    strbuf *clip;
+
     strbuf *context;
 
     bool any_test_failed;
@@ -53,6 +55,10 @@ static void mock_palette_set(TermWin *win, unsigned start, unsigned ncolours,
 static void mock_palette_get_overrides(TermWin *tw, Terminal *term) {}
 static void mock_set_title(TermWin *win, const char *title, int codepage);
 static void mock_set_icon_title(TermWin *win, const char *title, int cp) {}
+static void mock_clip_write(TermWin *win, int clipboard, wchar_t *data,
+                            int *attr, truecolour *truecolour, int len,
+                            bool must_deselect);
+static void mock_clip_request_paste(TermWin *win, int clipboard) {}
 
 static const TermWinVtable mock_termwin_vt = {
     .setup_draw_ctx = mock_setup_draw_ctx,
@@ -64,6 +70,8 @@ static const TermWinVtable mock_termwin_vt = {
     .set_raw_mouse_mode_pointer = mock_set_raw_mouse_mode_pointer,
     .palette_set = mock_palette_set,
     .palette_get_overrides = mock_palette_get_overrides,
+    .clip_write = mock_clip_write,
+    .clip_request_paste = mock_clip_request_paste,
 };
 
 static Mock *mock_new(void)
@@ -79,6 +87,7 @@ static Mock *mock_new(void)
 
     mk->context = strbuf_new();
     mk->title = strbuf_new();
+    mk->clip = strbuf_new();
 
     mk->tw.vt = &mock_termwin_vt;
 
@@ -91,6 +100,7 @@ static void mock_free(Mock *mk)
     conf_free(mk->conf);
     term_free(mk->term);
     strbuf_free(mk->title);
+    strbuf_free(mk->clip);
     sfree(mk);
 }
 
@@ -101,6 +111,29 @@ static void mock_set_title(TermWin *win, const char *title, int codepage)
     put_dataz(mk->title, title);
 }
 
+/* Record the UTF-8 form of the clipboard text written via OSC 52 */
+static void mock_clip_write(TermWin *win, int clipboard, wchar_t *data,
+                            int *attr, truecolour *truecolour, int len,
+                            bool must_deselect)
+{
+    Mock *mk = container_of(win, Mock, tw);
+    strbuf_clear(mk->clip);
+    if (clipboard != CLIP_SYSTEM || !data)
+        return;
+    for (int i = 0; i < len; i++) {
+        if (data[i] < 0x80) {
+            put_byte(mk->clip, (char)data[i]);
+        } else if (data[i] < 0x800) {
+            put_byte(mk->clip, (char)(0xC0 | (data[i] >> 6)));
+            put_byte(mk->clip, (char)(0x80 | (data[i] & 0x3F)));
+        } else {
+            put_byte(mk->clip, (char)(0xE0 | (data[i] >> 12)));
+            put_byte(mk->clip, (char)(0x80 | ((data[i] >> 6) & 0x3F)));
+            put_byte(mk->clip, (char)(0x80 | (data[i] & 0x3F)));
+        }
+    }
+}
+
 static void reset(Mock *mk)
 {
     term_pwron(mk->term, true);
@@ -108,6 +141,7 @@ static void reset(Mock *mk)
     term_set_trust_status(mk->term, false);
     strbuf_clear(mk->context);
     strbuf_clear(mk->title);
+    strbuf_clear(mk->clip);
 }
 
 #if 0
@@ -524,6 +558,55 @@ static void test_wintitle(Mock *mk)
     SEQUAL(mk->title->s, "bar");
 }
 
+static void test_osc52(Mock *mk)
+{
+    /* Disabled by default: no clipboard write */
+    reset(mk);
+    term_datapl(mk->term, PTRLEN_LITERAL("\033]52;c;aGVsbG8=\007"));
+    SEQUAL(mk->clip->s, "");
+
+    /* Enable the feature and retry: clipboard receives decoded text */
+    conf_set_bool(mk->conf, CONF_allow_osc52, true);
+    term_reconfig(mk->term, mk->conf);
+
+    reset(mk);
+    term_datapl(mk->term, PTRLEN_LITERAL("\033]52;c;aGVsbG8=\007"));
+    SEQUAL(mk->clip->s, "hello");
+
+    /* BEL-terminated, selection param "p" (ignored) */
+    reset(mk);
+    term_datapl(mk->term, PTRLEN_LITERAL("\033]52;p;aGVsbG8=\007"));
+    SEQUAL(mk->clip->s, "hello");
+
+    /* ST-terminated with multiple params before the data */
+    reset(mk);
+    term_datapl(mk->term, PTRLEN_LITERAL("\033]52;;aGVsbG8=\033\\"));
+    SEQUAL(mk->clip->s, "hello");
+
+    /* Query request must not write anything */
+    reset(mk);
+    term_datapl(mk->term, PTRLEN_LITERAL("\033]52;c;?\007"));
+    SEQUAL(mk->clip->s, "");
+
+    /* Empty data writes nothing */
+    reset(mk);
+    term_datapl(mk->term, PTRLEN_LITERAL("\033]52;c;\007"));
+    SEQUAL(mk->clip->s, "");
+
+    /* Invalid base64 is ignored */
+    reset(mk);
+    term_datapl(mk->term, PTRLEN_LITERAL("\033]52;c;!!!\007"));
+    SEQUAL(mk->clip->s, "");
+
+    /* UTF-8 text survives the base64 round trip */
+    reset(mk);
+    term_datapl(mk->term, PTRLEN_LITERAL("\033]52;c;5Lit\007"));
+    SEQUAL(mk->clip->s, "\xE4\xB8\xAD");
+
+    conf_set_bool(mk->conf, CONF_allow_osc52, false);
+    term_reconfig(mk->term, mk->conf);
+}
+
 int main(void)
 {
     Mock *mk = mock_new();
@@ -533,6 +616,7 @@ int main(void)
     test_wrap(mk);
     test_nonwrap(mk);
     test_wintitle(mk);
+    test_osc52(mk);
 
     bool failed = mk->any_test_failed;
     mock_free(mk);

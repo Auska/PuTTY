@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <wchar.h>
+#include <string.h>
 
 #include <time.h>
 #include <assert.h>
@@ -1665,6 +1666,7 @@ static void term_copy_stuff_from_conf(Terminal *term)
     term->no_remote_resize = conf_get_bool(term->conf, CONF_no_remote_resize);
     term->no_remote_wintitle = conf_get_bool(term->conf, CONF_no_remote_wintitle);
     term->no_remote_clearscroll = conf_get_bool(term->conf, CONF_no_remote_clearscroll);
+    term->allow_osc52 = conf_get_bool(term->conf, CONF_allow_osc52);
     term->rawcnp = conf_get_bool(term->conf, CONF_rawcnp);
     term->utf8linedraw = conf_get_bool(term->conf, CONF_utf8linedraw);
     term->rect_select = conf_get_bool(term->conf, CONF_rect_select);
@@ -3235,6 +3237,32 @@ static void do_osc(Terminal *term)
                     ldisc_send(term->ldisc, reply_buf, strlen(reply_buf),
                                false);
                     sfree(reply_buf);
+                }
+            }
+            break;
+          case 52:
+            /*
+             * OSC 52: request to write the system clipboard. String
+             * is "Pc;Pd" where Pc selects a clipboard (we only have
+             * one, so ignore it) and Pd is base64-encoded UTF-8, or
+             * just "?" to request a read. We never answer reads, to
+             * prevent clipboard sniffing by remote applications.
+             */
+            if (term->allow_osc52) {
+                const char *data = strchr(term->osc_string, ';');
+                data = data ? data + 1 : term->osc_string;
+                /* osc_strlen < OSC_STR_MAX proves nothing was dropped
+                 * from an over-long sequence */
+                if (*data && strcmp(data, "?") &&
+                    term->osc_strlen < OSC_STR_MAX) {
+                    strbuf *bin = base64_decode_sb(ptrlen_from_asciz(data));
+                    if (bin->len) {
+                        wchar_t *ws = decode_utf8_to_wide_string(bin->s);
+                        win_clip_write(term->win, CLIP_SYSTEM, ws, NULL,
+                                       NULL, (int)wcslen(ws), false);
+                        sfree(ws);
+                    }
+                    strbuf_free(bin);
                 }
             }
             break;

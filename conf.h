@@ -923,6 +923,11 @@ CONF_OPTION(no_bracketed_paste,
     DEFAULT_BOOL(false),
     SAVE_KEYWORD("DisableBracketedPaste"),
 )
+CONF_OPTION(allow_osc52, /* allow OSC 52 clipboard writes from remote */
+    VALUE_TYPE(BOOL),
+    DEFAULT_BOOL(false),
+    SAVE_KEYWORD("AllowOSC52"),
+)
 
 /* Colour options */
 CONF_OPTION(ansi_colour,

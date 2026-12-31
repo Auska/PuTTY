@@ -2203,6 +2203,9 @@ void setup_config_box(struct controlbox *b, bool midsession,
     ctrl_checkbox(s, "Disable bracketed paste mode",
                   'p', HELPCTX(features_bracketed_paste), conf_checkbox_handler,
                   I(CONF_no_bracketed_paste));
+    ctrl_checkbox(s, "允许远程写入剪贴板 (OSC 52)(O)", 'o',
+                  HELPCTX(no_help), conf_checkbox_handler,
+                  I(CONF_allow_osc52));
 
     /*
      * The Window panel.
